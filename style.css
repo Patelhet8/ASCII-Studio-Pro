@@ -51,3 +51,8 @@
 .motion-controls label{font-size:13px}
 @media(max-width:1050px){.motion-layout{grid-template-columns:minmax(180px,220px) minmax(0,1fr)}.motion-controls{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 14px}.motion-controls h2{grid-column:1/-1}.motion-controls audio,.motion-controls canvas,.motion-controls .audio-buttons{grid-column:1/-1}}
 @media(max-width:650px){#modeNav{position:sticky;top:0;z-index:5;padding:6px;justify-content:space-around}#modeNav button{flex:1;padding:7px 4px;font-size:12px}.motion-layout{display:flex;flex-direction:column;padding:7px}.motion-center{order:0;width:100%}.motion-library{order:1;width:100%}.motion-controls{order:2;width:100%;display:block}.motion-library #effectList{max-height:28vh}#motionStage{min-height:300px;max-height:60vh}.playback-controls button{font-size:12px;padding:5px;min-height:36px}.timeline{padding:7px}.track-row{grid-template-columns:92px 22px 22px minmax(200px,1fr)}#beatRuler{margin-left:140px}.motion-toolbar{padding:8px}.motion-toolbar #motionStatus{flex-basis:100%}}
+.music-focus .motion-layout{grid-template-columns:minmax(0,1fr) minmax(240px,320px)}
+.music-focus .motion-library{display:none}
+.music-focus .motion-controls{grid-column:auto}
+.music-focus #motionStage{min-height:52vh}
+@media(max-width:1050px){.music-focus .motion-layout{grid-template-columns:minmax(0,1fr)}.music-focus .motion-controls{grid-column:1/-1}}

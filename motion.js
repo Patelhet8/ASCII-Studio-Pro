@@ -4,10 +4,14 @@
   const studio = window.ASCIIStudioMotion, canvas = $('motionCanvas'), ctx = canvas.getContext('2d');
   const audio = $('musicPlayer'), waveform = $('waveform'), waveCtx = waveform.getContext('2d');
   let image = null, imageData = '', audioData = '', audioUrl = '', audioContext = null, audioBuffer = null;
-  let audioSource = null, analyser = null, audioDestination = null, analysis = null;
+  let audioSource = null, audioDestination = null, analysis = null;
   let playhead = 0, playing = false, raf = 0, exportRecorder = null, exportChunks = [], exportStart = 0, exportTimer = 0, exportCancelled = false;
   let effects = [], clips = [], beatMarkers = [], selectedClip = null, undoStack = [], redoStack = [];
   const trackNames = ['Original photo', 'ASCII artwork', 'Music', 'Animations', 'Visual effects', 'Text & captions', 'Particles', 'Transitions'];
+  const hiddenTracks = new Set(), lockedTracks = new Set();
+  const visualEffects = new Set([8, 15, 20, 21, 22, 23, 24, 25, 27, 28, 29, 35, 36]);
+  const particleEffects = new Set([10, 12, 13, 24, 28, 33, 36]);
+  const transitionEffects = new Set([9, 16, 17, 27, 34, 35, 38]);
   const projectMime = 'application/json';
   const validImage = file => file && file.type.startsWith('image/') && file.size <= 30 * 1024 * 1024;
   const validAudio = file => file && (file.type.startsWith('audio/') || /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(file.name)) && file.size <= 80 * 1024 * 1024;
@@ -16,14 +20,15 @@
   const trimEnd = () => Math.max(trimStart(), Number($('trimEnd').value) || audio.duration || 0);
   const effectId = index => `effect-${index}`;
   const fmt = seconds => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${(seconds % 60).toFixed(1).padStart(4, '0')}`;
-  const escape = studio.escapeText;
 
   function status(message) { $('motionStatus').textContent = message; }
   function measureAspect() {
     const ratioValue = $('aspect').value;
     let ratio = ratioValue === 'original' && image ? image.width / image.height : ({ '9:16': 9 / 16, '16:9': 16 / 9, '1:1': 1, '4:5': 4 / 5 }[ratioValue] || 9 / 16);
-    const h = 720, w = Math.round(h * ratio);
-    canvas.width = Math.min(1280, w); canvas.height = Math.min(1440, h);
+    const height = 720, width = Math.round(height * ratio);
+    const scale = Math.min(1, 1280 / width, 1440 / height);
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
     canvas.style.aspectRatio = `${canvas.width} / ${canvas.height}`;
   }
   function imageReady() {
@@ -101,14 +106,20 @@
     if (audioUrl) URL.revokeObjectURL(audioUrl);
     audioUrl = URL.createObjectURL(file);
     audioData = await fileToDataUrl(file);
+    const metadata = new Promise((resolve, reject) => {
+      audio.onloadedmetadata = () => {
+        if (audio.duration > 600) { reject(Error('For memory safety, audio is limited to 10 minutes.')); return; }
+        const end = Math.min(audio.duration, duration());
+        $('trimStart').max = audio.duration; $('trimEnd').max = audio.duration;
+        $('trimEnd').value = end.toFixed(2);
+        $('audioInfo').textContent = `${file.name} · ${fmt(audio.duration)} · ${file.type || 'browser-decoded format'}`;
+        resolve();
+      };
+      audio.onerror = () => reject(Error('The browser could not read this audio file.'));
+    });
     audio.src = audioUrl;
     audio.load();
-    audio.onloadedmetadata = () => {
-      const end = Math.min(audio.duration, duration());
-      $('trimStart').max = audio.duration; $('trimEnd').max = audio.duration;
-      $('trimEnd').value = end.toFixed(2);
-      $('audioInfo').textContent = `${file.name} · ${fmt(audio.duration)} · ${file.type || 'browser-decoded format'}`;
-    };
+    await metadata;
     status('Music loaded locally · No upload or account required');
     await analyzeAudio();
   }
@@ -128,10 +139,29 @@
       return;
     }
     $('motionEmpty').hidden = true;
+    let selected = hiddenTracks.has(3) ? [] : activeEffects(time);
+    if (hiddenTracks.has(1)) selected = selected.filter(id => {
+      const index = Number(id.slice(7));
+      return !(index >= 11 && index <= 19) && index !== 39;
+    });
+    if (hiddenTracks.has(4)) selected = selected.filter(id => !visualEffects.has(Number(id.slice(7))));
+    if (hiddenTracks.has(6)) selected = selected.filter(id => !particleEffects.has(Number(id.slice(7))));
+    if (hiddenTracks.has(7)) selected = selected.filter(id => !transitionEffects.has(Number(id.slice(7))));
+    const mode = hiddenTracks.has(1) ? 'original' : $('artworkMode').value;
+    const selectedAudio = hiddenTracks.has(2) ? { amplitude: 0, bass: 0, mid: 0, treble: 0 } : audioAt(time);
     studio.render(ctx, image, {
-      time: Math.max(0, time), duration: duration(), selected: activeEffects(time),
-      intensity: Number($('intensity').value) / 100, mode: $('artworkMode').value,
-      audio: audioAt(time), reducedFlash: $('reducedFlash').checked
+      time: Math.max(0, time), duration: duration(), selected,
+      intensity: Number($('intensity').value) / 100, mode,
+      audio: selectedAudio, reducedFlash: $('reducedFlash').checked,
+      keyframes: {
+        scaleStart: $('keyScaleStart').value, scaleEnd: $('keyScaleEnd').value,
+        rotationEnd: $('keyRotationEnd').value, opacityEnd: $('keyOpacityEnd').value, easing: $('keyEasing').value
+      },
+      visualizer: hiddenTracks.has(2) ? 'off' : $('visualizer').value, visualizerSize: $('visualizerSize').value,
+      visualizerOpacity: $('visualizerOpacity').value, visualizerColor: $('visualizerColor').value,
+      caption: hiddenTracks.has(5) ? '' : $('captionText').value, captionPosition: $('captionPosition').value,
+      captionSize: $('captionSize').value, captionColor: $('captionColor').value, captionAnimation: $('captionAnimation').value,
+      baseVisible: !hiddenTracks.has(0)
     });
   }
   function updatePlayhead(value) {
@@ -182,7 +212,7 @@
     if (Number($('fadeIn').value) > 0) volume *= Math.min(1, elapsed / Number($('fadeIn').value));
     if (Number($('fadeOut').value) > 0) volume *= Math.min(1, remaining / Number($('fadeOut').value));
     audio.volume = Math.max(0, Math.min(1, volume));
-    audio.muted = $('muteAudio').checked;
+    audio.muted = $('muteAudio').checked || hiddenTracks.has(2);
   }
   function pushUndo() {
     undoStack.push(JSON.stringify({ effects, clips, selectedClip }));
@@ -219,6 +249,7 @@
         const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.value = effect.id;
         checkbox.checked = clips.some(clip => clip.effectId === effect.id);
         checkbox.addEventListener('change', () => {
+          if (lockedTracks.has(3)) { checkbox.checked = !checkbox.checked; status('Animations track is locked.'); return; }
           pushUndo();
           if (checkbox.checked) addClip(effect.id, 0, duration(), false);
           else clips = clips.filter(clip => clip.effectId !== effect.id);
@@ -244,22 +275,41 @@
     trackNames.forEach((name, index) => {
       const row = document.createElement('div'); row.className = `track-row${index === 3 ? ' animation-track' : ''}`;
       row.dataset.track = index;
+      row.classList.toggle('track-hidden', hiddenTracks.has(index));
+      row.classList.toggle('track-locked', lockedTracks.has(index));
       const title = document.createElement('span'); title.className = 'track-title'; title.textContent = name;
-      const visibility = document.createElement('button'); visibility.textContent = '◉'; visibility.title = `Toggle ${name} visibility`; visibility.className = 'track-toggle';
+      const visibility = document.createElement('button'); visibility.textContent = hiddenTracks.has(index) ? '○' : '◉'; visibility.title = `Toggle ${name} visibility`; visibility.className = 'track-toggle'; visibility.setAttribute('aria-pressed', String(!hiddenTracks.has(index)));
       visibility.addEventListener('click', () => {
-        row.classList.toggle('track-hidden');
-        if (index === 3) { $('effectList').classList.toggle('effects-hidden', row.classList.contains('track-hidden')); renderAt(playhead); }
+        if (hiddenTracks.has(index)) hiddenTracks.delete(index); else hiddenTracks.add(index);
+        row.classList.toggle('track-hidden', hiddenTracks.has(index));
+        visibility.textContent = hiddenTracks.has(index) ? '○' : '◉';
+        visibility.setAttribute('aria-pressed', String(!hiddenTracks.has(index)));
+        applyVolume(); renderAt(playhead);
       });
-      const lock = document.createElement('button'); lock.textContent = '▣'; lock.title = `Lock ${name} track`; lock.className = 'track-toggle';
-      lock.addEventListener('click', () => { const locked = row.classList.toggle('track-locked'); lock.setAttribute('aria-pressed', String(locked)); });
+      const lock = document.createElement('button'); lock.textContent = '▣'; lock.title = `Lock ${name} track`; lock.className = 'track-toggle'; lock.setAttribute('aria-pressed', String(lockedTracks.has(index)));
+      lock.addEventListener('click', () => {
+        if (lockedTracks.has(index)) lockedTracks.delete(index); else lockedTracks.add(index);
+        row.classList.toggle('track-locked', lockedTracks.has(index));
+        lock.setAttribute('aria-pressed', String(lockedTracks.has(index)));
+      });
       const lane = document.createElement('div'); lane.className = 'track-lane'; lane.dataset.track = index;
+      lane.style.width = `${Math.max(1, Number($('timelineZoom').value) || 1) * 100}%`;
       lane.addEventListener('dragover', e => e.preventDefault());
       lane.addEventListener('drop', e => {
         e.preventDefault();
         const id = e.dataTransfer.getData('text/effect');
-        if (!id || lane.closest('.track-row').classList.contains('track-locked')) return;
+        const movingId = e.dataTransfer.getData('text/clip');
+        if (lockedTracks.has(index)) return;
         const rect = lane.getBoundingClientRect(), start = Math.max(0, (e.clientX - rect.left) / rect.width * seconds);
-        addClip(id, start, seconds);
+        if (movingId) {
+          const moving = clips.find(clip => clip.id === movingId);
+          if (!moving) return;
+          const span = moving.end - moving.start;
+          pushUndo();
+          moving.start = Math.min(seconds - span, start);
+          moving.end = moving.start + span;
+          updateTimeline(); renderAt(playhead);
+        } else if (id) addClip(id, start, seconds);
       });
       if (index === 0 && image) lane.append(makeClip({ effectId: 'Photo', start: 0, end: seconds }, seconds));
       if (index === 1 && image && $('artworkMode').value !== 'original') lane.append(makeClip({ effectId: 'ASCII', start: 0, end: seconds }, seconds));
@@ -324,9 +374,7 @@
     if (audioCtx.state === 'suspended') return audioCtx.resume().then(setRecorderAudio);
     if (!audioSource) {
       audioSource = audioCtx.createMediaElementSource(audio);
-      analyser = audioCtx.createAnalyser(); analyser.fftSize = 2048;
       audioDestination = audioCtx.createMediaStreamDestination();
-      audioSource.connect(analyser);
       audioSource.connect(audioCtx.destination);
       audioSource.connect(audioDestination);
     }
@@ -422,15 +470,23 @@
     if (!exportRecorder || exportRecorder.state === 'inactive') return;
     exportCancelled = true; playing = false; cancelAnimationFrame(raf); audio.pause(); exportRecorder.stop();
   }
-  function toDataUrl(url) {
-    return fetch(url).then(response => response.blob()).then(fileToDataUrl);
-  }
   async function saveProject() {
     if (!imageData && !audioData) { status('Add a photo or music before saving a motion project.'); return; }
     status('Preparing local project file…');
     const project = {
       version: 1, image: imageData, audio: audioData,
-      settings: { effects, clips, beatMarkers, aspect: $('aspect').value, duration: $('duration').value, artworkMode: $('artworkMode').value, intensity: $('intensity').value, reelStyle: $('reelStyle').value }
+      settings: {
+        effects, clips, beatMarkers, hiddenTracks: [...hiddenTracks], lockedTracks: [...lockedTracks],
+        aspect: $('aspect').value, duration: $('duration').value,
+        artworkMode: $('artworkMode').value, intensity: $('intensity').value, reelStyle: $('reelStyle').value,
+        trimStart: $('trimStart').value, trimEnd: $('trimEnd').value, volume: $('volume').value,
+        fadeIn: $('fadeIn').value, fadeOut: $('fadeOut').value, loopAudio: $('loopAudio').checked, muteAudio: $('muteAudio').checked,
+        visualizer: $('visualizer').value, visualizerSize: $('visualizerSize').value, visualizerOpacity: $('visualizerOpacity').value,
+        visualizerColor: $('visualizerColor').value, caption: $('captionText').value, captionPosition: $('captionPosition').value,
+        captionSize: $('captionSize').value, captionColor: $('captionColor').value, captionAnimation: $('captionAnimation').value,
+        keyScaleStart: $('keyScaleStart').value, keyScaleEnd: $('keyScaleEnd').value, keyRotationEnd: $('keyRotationEnd').value,
+        keyOpacityEnd: $('keyOpacityEnd').value, keyEasing: $('keyEasing').value
+      }
     };
     const blob = new Blob([JSON.stringify(project)], { type: projectMime });
     const url = URL.createObjectURL(blob), link = document.createElement('a');
@@ -439,7 +495,7 @@
     status(`Motion project saved locally · ${(blob.size / 1048576).toFixed(1)} MB`);
   }
   async function openProject(file) {
-    if (!file || file.size > 130 * 1024 * 1024) throw Error('Project file must be smaller than 130 MB.');
+    if (!file || file.size > 160 * 1024 * 1024) throw Error('Project file must be smaller than 160 MB.');
     const project = JSON.parse(await file.text());
     if (project.version !== 1 || !project.settings) throw Error('Unsupported motion project version.');
     if (project.image) await loadDataImage(project.image);
@@ -450,9 +506,18 @@
     $('artworkMode').value = settings.artworkMode || 'original';
     $('intensity').value = settings.intensity || '55';
     $('reelStyle').value = settings.reelStyle || 'Cinematic';
+    ['trimStart', 'trimEnd', 'volume', 'fadeIn', 'fadeOut', 'visualizer', 'visualizerSize', 'visualizerOpacity',
+      'visualizerColor', 'captionText', 'captionPosition', 'captionSize', 'captionColor', 'captionAnimation',
+      'keyScaleStart', 'keyScaleEnd', 'keyRotationEnd', 'keyOpacityEnd', 'keyEasing'].forEach(key => {
+      if (settings[key] !== undefined) $(key).value = settings[key];
+    });
+    $('loopAudio').checked = !!settings.loopAudio; $('muteAudio').checked = !!settings.muteAudio;
     effects = Array.isArray(settings.effects) ? settings.effects : [];
     clips = Array.isArray(settings.clips) ? settings.clips.filter(item => item && studio.effects.some(effect => effect.id === item.effectId) && Number.isFinite(item.start) && Number.isFinite(item.end)) : [];
     beatMarkers = Array.isArray(settings.beatMarkers) ? settings.beatMarkers.filter(item => Number.isFinite(item) && item >= 0) : [];
+    hiddenTracks.clear(); lockedTracks.clear();
+    (Array.isArray(settings.hiddenTracks) ? settings.hiddenTracks : []).forEach(index => { if (Number.isInteger(index) && index >= 0 && index < trackNames.length) hiddenTracks.add(index); });
+    (Array.isArray(settings.lockedTracks) ? settings.lockedTracks : []).forEach(index => { if (Number.isInteger(index) && index >= 0 && index < trackNames.length) lockedTracks.add(index); });
     measureAspect(); renderEffects(); updateTimeline(); renderAt(0);
     status('Motion project restored locally.');
   }
@@ -475,6 +540,7 @@
     updateTimeline();
   }
   function editClip(action) {
+    if (lockedTracks.has(3)) { status('Animations track is locked.'); return; }
     if (action !== 'delete' && !selectedClip) { status('Select an animation clip on the timeline first.'); return; }
     const index = clips.findIndex(clip => clip.id === selectedClip);
     if (index < 0) { status('Select an animation clip on the timeline first.'); return; }
@@ -514,15 +580,21 @@
     if (button) $('motionMode').classList.add('music-focus');
     else $('motionMode').classList.remove('music-focus');
   });
-  $('motionPhoto').addEventListener('change', e => loadImage(e.target.files[0]).catch(error => status(error.message)));
-  $('audioFile').addEventListener('change', e => loadAudio(e.target.files[0]).catch(error => status(error.message)));
+  $('motionPhoto').addEventListener('change', e => {
+    if (lockedTracks.has(0)) { status('Original photo track is locked.'); e.target.value = ''; return; }
+    loadImage(e.target.files[0]).catch(error => status(error.message));
+  });
+  $('audioFile').addEventListener('change', e => {
+    if (lockedTracks.has(2)) { status('Music track is locked.'); e.target.value = ''; return; }
+    loadAudio(e.target.files[0]).catch(error => status(error.message));
+  });
   $('photo').addEventListener('change', e => {
     const file = e.target.files[0];
-    if (file) loadImage(file).catch(error => status(`Photo Studio image loaded; Motion Studio could not use it: ${error.message}`));
+    if (file && !lockedTracks.has(0)) loadImage(file).catch(error => status(`Photo Studio image loaded; Motion Studio could not use it: ${error.message}`));
   });
   $('camera').addEventListener('change', e => {
     const file = e.target.files[0];
-    if (file) loadImage(file).catch(error => status(error.message));
+    if (file && !lockedTracks.has(0)) loadImage(file).catch(error => status(error.message));
   });
   $('effectSearch').addEventListener('input', () => renderEffects());
   $('motionPlay').addEventListener('click', () => playing ? stopPlayback() : startPlayback());
@@ -533,6 +605,9 @@
   $('artworkMode').addEventListener('change', () => { updateTimeline(); renderAt(playhead); });
   $('intensity').addEventListener('input', () => renderAt(playhead));
   $('reducedFlash').addEventListener('change', () => renderAt(playhead));
+  ['visualizer', 'visualizerSize', 'visualizerOpacity', 'visualizerColor', 'captionText', 'captionPosition', 'captionSize',
+    'captionColor', 'captionAnimation', 'keyScaleStart', 'keyScaleEnd', 'keyRotationEnd', 'keyOpacityEnd', 'keyEasing']
+    .forEach(id => $(id).addEventListener('input', () => renderAt(playhead)));
   $('musicPlay').addEventListener('click', () => {
     if (!audioUrl) return status('Add music first.');
     audio.currentTime = Math.max(trimStart(), audio.currentTime);
@@ -550,8 +625,17 @@
   ['volume', 'fadeIn', 'fadeOut', 'muteAudio', 'loopAudio'].forEach(id => $(id).addEventListener('input', applyVolume));
   audio.addEventListener('timeupdate', () => {
     applyVolume();
-    if (audioUrl && audio.currentTime >= trimEnd() && !$('loopAudio').checked) audio.pause();
+    if (audioUrl && audio.currentTime >= trimEnd()) {
+      if ($('loopAudio').checked) audio.currentTime = trimStart();
+      else audio.pause();
+    }
   });
+  ['trimStart', 'trimEnd'].forEach(id => $(id).addEventListener('change', () => {
+    if (trimEnd() <= trimStart() && audio.duration) {
+      $('trimEnd').value = Math.min(audio.duration, trimStart() + .1).toFixed(2);
+    }
+    updateTimeline(); applyVolume();
+  }));
   $('markBeat').addEventListener('click', addManualBeat);
   $('splitClip').addEventListener('click', () => editClip('split'));
   $('duplicateClip').addEventListener('click', () => editClip('duplicate'));
@@ -568,6 +652,7 @@
     if (audioUrl) URL.revokeObjectURL(audioUrl);
     image = null; imageData = ''; audioData = ''; audioUrl = ''; audioBuffer = null; analysis = null;
     audio.removeAttribute('src'); audio.load(); effects = []; clips = []; beatMarkers = []; selectedClip = null; playhead = 0;
+    hiddenTracks.clear(); lockedTracks.clear();
     $('motionPhoto').value = ''; $('audioFile').value = ''; $('motionEmpty').hidden = false;
     $('audioInfo').textContent = 'No audio loaded · Local decoding only'; waveCtx.clearRect(0, 0, waveform.width, waveform.height);
     ctx.clearRect(0, 0, canvas.width, canvas.height); renderEffects(); updateTimeline(); status('Motion project cleared; temporary media URLs released.');
@@ -577,7 +662,7 @@
     if (document.fullscreenElement) document.exitFullscreen().catch(error => status(error.message));
     else element.requestFullscreen?.().catch(error => status(error.message));
   });
-  $('timelineZoom').addEventListener('input', e => { $('tracks').style.setProperty('--timeline-zoom', e.target.value); });
+  $('timelineZoom').addEventListener('input', () => updateTimeline());
   bindDrop();
   renderEffects();
   updateTimeline();
